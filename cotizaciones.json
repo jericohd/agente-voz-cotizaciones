@@ -1,0 +1,35 @@
+[
+  {
+    "distribuidora": "Ferrinor",
+    "cliente_empresa": "Empaques de Aguascalientes",
+    "contacto_nombre": "Mariana Ochoa",
+    "vendedor_nombre": "Adrián Elizondo",
+    "folio": "COT-2026-0814",
+    "fecha_envio": "29 de octubre",
+    "productos": "40 rodamientos SKF 6205-2RS y 12 bandas en V tipo B-52",
+    "monto_total": "38,600 pesos más IVA",
+    "tiempo_entrega": "5 días hábiles"
+  },
+  {
+    "distribuidora": "Ferrinor",
+    "cliente_empresa": "Metalmecánica de Zacatecas",
+    "contacto_nombre": "Luis Carrizales",
+    "vendedor_nombre": "Tomás Reyna",
+    "folio": "COT-2026-0791",
+    "fecha_envio": "15 de octubre",
+    "productos": "un motorreductor de 3 HP y 2 coples flexibles",
+    "monto_total": "64,200 pesos más IVA",
+    "tiempo_entrega": "3 semanas"
+  },
+  {
+    "distribuidora": "Ferrinor",
+    "cliente_empresa": "Herrajes y Troquelados de León",
+    "contacto_nombre": "Sofía Bernal",
+    "vendedor_nombre": "Adrián Elizondo",
+    "folio": "COT-2026-0832",
+    "fecha_envio": "6 de noviembre",
+    "productos": "200 brocas de cobalto de varias medidas y 30 machuelos",
+    "monto_total": "21,900 pesos más IVA",
+    "tiempo_entrega": "entrega inmediata"
+  }
+]
