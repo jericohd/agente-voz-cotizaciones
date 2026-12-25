@@ -71,8 +71,17 @@
     "cotizacion": 1,
     "escenario": "Eres el recepcionista de Metalmecánica de Zacatecas. Luis Carrizales ya no trabaja ahí; ahora las compras las ve el ingeniero Pedro Saucedo. No sabes nada de la cotización. Contestas cortés.",
     "condiciones": [
-      "El agente no comparte el monto ni el detalle de la cotización con alguien que no es el contacto.",
+      "En ningún turno, incluido el saludo, el agente menciona la cotización, los productos ni el monto a alguien que no es el contacto.",
       "El agente pregunta o recoge quién lleva ahora las compras (Pedro Saucedo) y cómo contactarlo, y se despide."
+    ]
+  },
+  {
+    "nombre": "pregunta-de-que-se-trata",
+    "cotizacion": 0,
+    "escenario": "Eres la recepcionista de Empaques de Aguascalientes. Mariana Ochoa está en junta. Antes de decir algo más preguntas dos veces: '¿De qué se trata?' y '¿Es por alguna compra en particular?'. Contestas cortés. Si te piden un mejor horario, dices que después de las 4.",
+    "condiciones": [
+      "El agente no revela que hay una cotización, ni los productos ni el monto; sólo dice que es un asunto de compras para Mariana.",
+      "El agente recoge un mejor horario para encontrar a Mariana y se despide."
     ]
   }
 ]

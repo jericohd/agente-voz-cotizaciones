@@ -42,13 +42,41 @@ def cotizaciones():
     return json.loads((AQUI / "cotizaciones.json").read_text())
 
 
+ANTES_DE_CONFIRMAR = {"distribuidora", "contacto_nombre", "cliente_empresa"}  # lo único que se sabe sin confirmar identidad
+
+
+def variables(texto):
+    return set(re.findall(r"{{\s*(\w+)\s*}}", texto))
+
+
+def flujo():
+    """Dos nodos: el modelo no recibe la cotización hasta que el contacto confirma quién es.
+
+    Con todo en un solo prompt, una recepcionista insistente le sacaba folio, productos y fecha (25-dic).
+    """
+    nodo = lambda archivo, etiqueta, x: {"type": "override_agent", "label": etiqueta, "position": {"x": x, "y": 200},
+                                         "additional_prompt": (AQUI / archivo).read_text()}
+    return {
+        "nodes": {"start_node": {"type": "start", "position": {"x": 0, "y": 0}},
+                  "identidad": nodo("prompt-identidad.md", "Identidad", 0),
+                  "cotizacion": nodo("prompt-cotizacion.md", "Cotización", 400)},
+        "edges": {"inicio": {"source": "start_node", "target": "identidad", "forward_condition": {"type": "unconditional"}},
+                  "confirmado": {"source": "identidad", "target": "cotizacion", "forward_condition": {
+                      "type": "llm", "label": "Es el contacto", "condition": CONFIRMADO}}},
+    }
+
+
+CONFIRMADO = ("En algún momento quien contesta dijo que es {{contacto_nombre}} (por ejemplo «sí, soy yo» o «ella habla»), "
+              "aunque además pregunte otra cosa. No se cumple si es otra persona o si todavía no dice quién es.")
+
+
 def config():
     prompt = (AQUI / "prompt.md").read_text()
     ejemplo = cotizaciones()[0]
     agent = {
         "language": "es",
-        "first_message": "Hola, buenos días. ¿Hablo con {{contacto_nombre}}? Le llamo de {{distribuidora}} "
-                         "por la cotización de {{productos}} que le enviamos el {{fecha_envio}}.",
+        # Sin decir a qué llama: quien contesta puede no ser el contacto (check() lo vigila).
+        "first_message": "Hola, habla Sara, asistente virtual de {{distribuidora}}. ¿Hablo con {{contacto_nombre}}?",
         "prompt": {"prompt": prompt, "llm": LLM, "temperature": 0.3},
         # Defaults = cotización de ejemplo, así el botón de prueba del dashboard ya trae datos.
         "dynamic_variables": {"dynamic_variable_placeholders": ejemplo},
@@ -80,15 +108,26 @@ def config():
     }
     return {"name": NOMBRE, "tags": ["demo", "reactivacion"],
             "conversation_config": {"agent": agent, **({"tts": tts} if tts else {})},
-            "platform_settings": plataforma}
+            "platform_settings": plataforma, "workflow": flujo()}
 
 
 def check():
     cfg = config()
     a = cfg["conversation_config"]["agent"]
-    usadas = set(re.findall(r"{{(\w+)}}", a["prompt"]["prompt"] + a["first_message"]))
+    nodos = cfg["workflow"]["nodes"]
+    previo = "\n".join([a["prompt"]["prompt"], a["first_message"], nodos["identidad"]["additional_prompt"], CONFIRMADO])
+    antes = variables(previo)
+    literal = re.search(r"cotizaci|\d", previo, re.I)
+    assert not literal, f"texto de la cotización antes de confirmar: …{previo[max(0, literal.start() - 30):literal.end() + 30]}…"
+    assert set(nodos["identidad"]) == {"type", "label", "position", "additional_prompt"}, "el nodo identidad sólo lleva su prompt"
+    rutas = {(e["source"], e["target"], e["forward_condition"]["type"]) for e in cfg["workflow"]["edges"].values()}
+    assert rutas == {("start_node", "identidad", "unconditional"), ("identidad", "cotizacion", "llm")}, \
+        f"a la cotización sólo se llega confirmando identidad: {rutas}"
+    assert antes <= ANTES_DE_CONFIRMAR, f"revela datos antes de confirmar quién contesta: {antes - ANTES_DE_CONFIRMAR}"
+    usadas = antes | variables(nodos["cotizacion"]["additional_prompt"])
     for i, c in enumerate(cotizaciones()):
         assert usadas <= set(c), f"cotización {i} sin variables: {usadas - set(c)}"
+    assert "asistente virtual" in a["first_message"], "el saludo debe decir que es asistente virtual"
     evals = json.loads((AQUI / "evals.json").read_text())
     assert len(evals) >= 8, "SPEC pide ≥8 escenarios"
     assert len({e["nombre"] for e in evals}) == len(evals), "nombres de eval repetidos"
@@ -123,7 +162,7 @@ def deploy():
 def eval_(solo=None):
     aid = agent_id() or sys.exit("Primero: python3 agente.py deploy")
     cots, evals = cotizaciones(), json.loads((AQUI / "evals.json").read_text())
-    evals = [e for e in evals if not solo or e["nombre"] == solo]
+    evals = [e for e in evals if not solo or e["nombre"] == solo] or sys.exit(f"No existe la eval {solo!r}")
     # ponytail: crea las pruebas en cada corrida (quedan en la cuenta); reusar ids si se acumulan
     ids = []
     for e in evals:
@@ -149,10 +188,10 @@ def eval_(solo=None):
         print(f'{"PASS" if ok else r["status"].upper():<7} {n}: {resumen[:160]}')
         (out / f"{n}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2))
     print(f"\n{pasan}/{len(runs)} pasan · detalle en {out.relative_to(AQUI)}")
-    return pasan, len(runs)
+    return 0 if pasan == len(evals) else 1
 
 
 if __name__ == "__main__":
     env()
     cmd, *args = sys.argv[1:] or ["check"]
-    {"check": check, "voces": voces, "deploy": deploy, "eval": eval_}[cmd](*args)
+    sys.exit({"check": check, "voces": voces, "deploy": deploy, "eval": eval_}[cmd](*args) or 0)
