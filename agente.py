@@ -3,7 +3,7 @@
 
 Uso: python3 agente.py check | voces | deploy | eval [nombre] | reporte | pendientes
 """
-import csv, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import csv, html, json, os, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 AQUI = Path(__file__).parent
@@ -200,44 +200,91 @@ QUE_SIGNIFICA = {
 }
 
 
-def llamadas():
-    """Todas las llamadas terminadas del agente, de la más vieja a la más nueva."""
-    aid, cursor, salida = agent_id() or sys.exit("Primero: python3 agente.py deploy"), None, []
-    while True:
-        q = {"agent_id": aid, "page_size": 100, **({"cursor": cursor} if cursor else {})}
-        r = api("GET", f"/v1/convai/conversations?{urllib.parse.urlencode(q)}")
-        for c in r["conversations"]:
-            if c["status"] != "done":
-                continue
-            d = api("GET", f"/v1/convai/conversations/{c['conversation_id']}")
-            v = (d.get("conversation_initiation_client_data") or {}).get("dynamic_variables") or {}
-            datos = {k: str(x.get("value") or "").strip()
-                     for k, x in ((d.get("analysis") or {}).get("data_collection_results") or {}).items()}
-            inicio = d["metadata"].get("start_time_unix_secs") or 0
-            salida.append({
-                "fecha": time.strftime("%Y-%m-%d %H:%M", time.localtime(inicio)), "folio": v.get("folio", ""),
-                "empresa": v.get("cliente_empresa", ""), "contacto": v.get("contacto_nombre", ""),
-                "monto": v.get("monto_total", ""), "vendedor": v.get("vendedor_nombre", ""),
-                "resultado": datos["resultado"] if datos.get("resultado") in RESULTADOS else "",
-                **{k: datos.get(k, "") for k in ("motivo", "seguimiento", "precio_objetivo")},
-                "segundos": d["metadata"].get("call_duration_secs") or 0, "id": c["conversation_id"], "_t": inicio})
-        cursor = r.get("next_cursor")
-        if not r.get("has_more") or not cursor:
-            return sorted(salida, key=lambda x: x["_t"])
+def llano(t):
+    """Sin acentos, mayúsculas, signos ni razón social: «LEÓN, S.A. de C.V.» = «leon»."""
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower().replace(".", "")
+    t = " ".join(re.findall(r"\w+", t))
+    return re.sub(r"( (sapi|sa|s de rl|sc|srl|sas))?( de cv)?$", "", t).strip()
 
 
-def pesos(texto):
-    m = re.search(r"\d[\d,]*(?:\.\d+)?", texto)
-    return float(m[0].replace(",", "")) if m else 0.0
+def veto(c):
+    return {"empresa": llano(c.get("cliente_empresa") or c.get("empresa")),
+            "contacto": llano(c.get("contacto_nombre") or c.get("contacto")), "folio": str(c.get("folio") or "")}
 
 
-def persona(c):
-    return [(c.get("cliente_empresa") or c.get("empresa") or "").casefold().strip(),
-            (c.get("contacto_nombre") or c.get("contacto") or "").casefold().strip()]
+def vetada(c, vetos):
+    """Con cualquier cotización de esa persona. Si del veto sólo se sabe el folio o el nombre, basta con eso."""
+    x = veto(c)
+    return any((v["folio"] and v["folio"] == x["folio"]) or
+               (v["contacto"] and v["contacto"] == x["contacto"] and v["empresa"] in ("", x["empresa"])) for v in vetos)
 
 
 def no_llamar():
-    return json.loads(NO_LLAMAR.read_text()) if NO_LLAMAR.exists() else []
+    if not NO_LLAMAR.exists():
+        return []
+    try:
+        return json.loads(NO_LLAMAR.read_text())
+    except ValueError:
+        sys.exit(f"{NO_LLAMAR.name} está dañado. No lo borres: ahí está quien pidió no ser llamado. Corrígelo antes de seguir.")
+
+
+def vetar(c, id_):
+    """Se guarda en cuanto se lee la llamada, y de golpe: una interrupción no deja el archivo a medias."""
+    v, vetos = veto(c), no_llamar()
+    if not v["folio"] and not v["contacto"]:
+        sys.exit(f"La llamada {id_} pide no volver a llamar, pero no trae folio ni nombre. Agrégala a mano a {NO_LLAMAR.name}.")
+    if v not in vetos:
+        tmp = NO_LLAMAR.with_suffix(".tmp")
+        tmp.write_text(json.dumps(vetos + [v], ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, NO_LLAMAR)
+
+
+def llamadas():
+    """Todas las llamadas del agente, de la más vieja a la más nueva. Guarda los vetos conforme los lee."""
+    aid = agent_id() or sys.exit("Primero: python3 agente.py deploy")
+    cursor, vistos, salida, ilegibles = None, set(), {}, []
+    while cursor not in vistos:
+        vistos.add(cursor)
+        q = {"agent_id": aid, "page_size": 100, **({"cursor": cursor} if cursor else {})}
+        r = api("GET", f"/v1/convai/conversations?{urllib.parse.urlencode(q)}")
+        for c in r["conversations"]:
+            id_ = c["conversation_id"]
+            try:
+                d = api("GET", f"/v1/convai/conversations/{id_}")
+            except SystemExit as e:  # una llamada ilegible no impide guardar los vetos de las demás
+                ilegibles.append(f"{id_}: {e}")
+                continue
+            v = (d.get("conversation_initiation_client_data") or {}).get("dynamic_variables") or {}
+            datos = {k: str((x or {}).get("value") or "").strip()
+                     for k, x in ((d.get("analysis") or {}).get("data_collection_results") or {}).items()}
+            m = d.get("metadata") or {}
+            texto = lambda k: str(v.get(k) or "")
+            salida[id_] = {
+                "fecha": time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("start_time_unix_secs") or 0)),
+                "folio": texto("folio"), "empresa": texto("cliente_empresa"), "contacto": texto("contacto_nombre"),
+                "monto": texto("monto_total"), "vendedor": texto("vendedor_nombre"),
+                "resultado": datos["resultado"] if datos.get("resultado") in RESULTADOS else "",
+                **{k: datos.get(k, "") for k in ("motivo", "seguimiento", "precio_objetivo")},
+                "segundos": m.get("call_duration_secs") or 0, "id": id_, "_t": m.get("start_time_unix_secs") or 0,
+                "_estado": d.get("status") or c.get("status")}
+            if salida[id_]["resultado"] == "no_llamar":
+                vetar(salida[id_], id_)
+        if not r.get("has_more"):
+            break
+        cursor = r.get("next_cursor")
+    if ilegibles:
+        print("AVISO, llamadas que no se pudieron leer:\n  " + "\n  ".join(ilegibles), file=sys.stderr)
+    return sorted(salida.values(), key=lambda x: x["_t"]), ilegibles
+
+
+def pesos(texto):
+    """«38,600 pesos», «38.600», «1 200 000», «55 mil», «1.2 millones»."""
+    m = re.search(r"\d+(?:[., ]\d{3})+(?!\d)(?:[.,]\d{1,2}(?!\d))?|\d+(?:[.,]\d+)?", str(texto or ""))
+    if not m:
+        return 0.0
+    n = re.sub(r"[., ](?=\d{3}(?!\d))", "", m[0]).replace(",", ".")
+    sigue = str(texto)[m.end():].lower().lstrip()
+    return float(n) * (1e6 if sigue.startswith("mill") else 1e3 if re.match(r"mil\b", sigue) else 1)
 
 
 def celda(x):
@@ -246,16 +293,14 @@ def celda(x):
 
 
 def reporte():
-    ll = llamadas()
-    lista = no_llamar()
-    lista += [p for l in ll if l["resultado"] == "no_llamar" and (p := persona(l)) not in lista and any(p)]
-    NO_LLAMAR.write_text(json.dumps(lista, ensure_ascii=False, indent=2) + "\n")
+    todas, _ = llamadas()
+    ll, vetos = [l for l in todas if l["_estado"] == "done"], no_llamar()
     if not ll:
         print("Todavía no hay llamadas terminadas.")
         return
     out = AQUI / "reportes"
     out.mkdir(exist_ok=True)
-    campos = [k for k in ll[0] if k != "_t"]
+    campos = [k for k in ll[0] if k[0] != "_"]
     with open(out / "llamadas.csv", "w", newline="", encoding="utf-8-sig") as f:  # sig: Excel abre bien los acentos
         w = csv.writer(f)
         w.writerow(campos)
@@ -264,7 +309,7 @@ def reporte():
     grupos = {}
     for l in ultima:
         grupos.setdefault(l["resultado"], []).append(l)
-    limpio = lambda t: re.sub(r"[|\r\n]+", " ", t) or "—"
+    limpio = lambda t: re.sub(r"[|\r\n]+", " ", html.escape(t)).replace("[", "&#91;") or "—"
     total = sum(pesos(l["monto"]) for l in ultima)
     t = ["# Cotizaciones reactivadas", "", f"{len(ll)} llamadas · {len(ultima)} cotizaciones · ${total:,.0f} cotizados · "
          f"{sum(l['segundos'] for l in ll) / 60:.0f} minutos", "", "| Resultado | Cotizaciones | Monto cotizado |", "|---|---|---|"]
@@ -272,24 +317,26 @@ def reporte():
           for r, g in sorted(grupos.items(), key=lambda x: -len(x[1]))]
     t += ["", "## Citas por atender", "", "| Vendedor | Cuándo | Cliente | Folio | Monto | Nota |", "|---|---|---|---|---|---|"]
     t += [f"| {' | '.join(limpio(l[k]) for k in ('vendedor', 'seguimiento', 'empresa', 'folio', 'monto', 'motivo'))} |"
-          for l in sorted(grupos.get("interesado_agendado", []), key=lambda l: l["vendedor"])] or ["| Ninguna | — | — | — | — | — |"]
+          for l in sorted(grupos.get("interesado_agendado", []), key=lambda l: l["vendedor"]) if not vetada(l, vetos)] or ["| Ninguna | — | — | — | — | — |"]
     t += ["", "## Por qué se perdieron", ""]
     t += [f"- **{limpio(l['empresa'])}** ({limpio(l['folio'])}, {limpio(l['monto'])}): {limpio(l['motivo'])}"
           + (f" Buscaba {limpio(l['precio_objetivo'])}." if l["precio_objetivo"] else "")
           for r in ("perdida_precio", "perdida_tiempo_entrega", "compro_con_otro") for l in grupos.get(r, [])] or ["Ninguna."]
     (out / "reporte.md").write_text("\n".join(t) + "\n")
-    print(f"{len(ll)} llamadas · reportes/reporte.md y reportes/llamadas.csv · {len(lista)} en no_llamar.json")
+    print(f"{len(ll)} llamadas · reportes/reporte.md y reportes/llamadas.csv · {len(vetos)} en no_llamar.json")
 
 
-def por_llamar(cots, hechas, vetados):
-    """Quien pidió no ser llamado queda fuera con cualquier cotización, no sólo con la de esa llamada."""
-    return [c for c in cots if persona(c) not in vetados and c["folio"] not in hechas]
+def por_llamar(cots, llamadas_, vetos):
+    # Una llamada en curso o que falló no está libre todavía: puede traer un «no me llamen» sin procesar.
+    ocupados = {l["folio"] for l in llamadas_ if l["resultado"] or l["_estado"] != "done"}
+    return [c for c in cots if not vetada(c, vetos) and c["folio"] not in ocupados]
 
 
 def pendientes():
-    ll = llamadas()
-    vetados = no_llamar() + [persona(l) for l in ll if l["resultado"] == "no_llamar"]
-    for c in por_llamar(cotizaciones(), {l["folio"] for l in ll if l["resultado"]}, vetados):
+    ll, ilegibles = llamadas()
+    if ilegibles:
+        sys.exit("No doy la lista: una llamada sin leer puede traer un «no me vuelvan a llamar». Intenta de nuevo.")
+    for c in por_llamar(cotizaciones(), ll, no_llamar()):
         print(f'{c["folio"]}  {c["cliente_empresa"]:<32} {c["contacto_nombre"]:<20} {c["monto_total"]}')
 
 
