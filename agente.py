@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Agente de voz que reactiva cotizaciones (ElevenLabs Agents). Ver SPEC.md.
 
-Uso: python3 agente.py check | voces | deploy | eval [nombre]
+Uso: python3 agente.py check | voces | deploy | eval [nombre] | reporte | pendientes
 """
-import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import csv, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 AQUI = Path(__file__).parent
@@ -191,7 +191,110 @@ def eval_(solo=None):
     return 0 if pasan == len(evals) else 1
 
 
+NO_LLAMAR = AQUI / "no_llamar.json"  # se conserva aunque se borren las llamadas en ElevenLabs
+QUE_SIGNIFICA = {
+    "interesado_agendado": "Sigue viva, con cita", "perdida_precio": "Perdida por precio",
+    "perdida_tiempo_entrega": "Perdida por tiempo de entrega", "compro_con_otro": "Compró con otro",
+    "pausa_presupuesto": "En pausa por presupuesto", "ya_no_lo_necesita": "Ya no lo necesita",
+    "contacto_equivocado": "No era el contacto", "no_llamar": "Pidió que no le llamen", "otro": "Otro", "": "Sin resultado",
+}
+
+
+def llamadas():
+    """Todas las llamadas terminadas del agente, de la más vieja a la más nueva."""
+    aid, cursor, salida = agent_id() or sys.exit("Primero: python3 agente.py deploy"), None, []
+    while True:
+        q = {"agent_id": aid, "page_size": 100, **({"cursor": cursor} if cursor else {})}
+        r = api("GET", f"/v1/convai/conversations?{urllib.parse.urlencode(q)}")
+        for c in r["conversations"]:
+            if c["status"] != "done":
+                continue
+            d = api("GET", f"/v1/convai/conversations/{c['conversation_id']}")
+            v = (d.get("conversation_initiation_client_data") or {}).get("dynamic_variables") or {}
+            datos = {k: str(x.get("value") or "").strip()
+                     for k, x in ((d.get("analysis") or {}).get("data_collection_results") or {}).items()}
+            inicio = d["metadata"].get("start_time_unix_secs") or 0
+            salida.append({
+                "fecha": time.strftime("%Y-%m-%d %H:%M", time.localtime(inicio)), "folio": v.get("folio", ""),
+                "empresa": v.get("cliente_empresa", ""), "contacto": v.get("contacto_nombre", ""),
+                "monto": v.get("monto_total", ""), "vendedor": v.get("vendedor_nombre", ""),
+                "resultado": datos["resultado"] if datos.get("resultado") in RESULTADOS else "",
+                **{k: datos.get(k, "") for k in ("motivo", "seguimiento", "precio_objetivo")},
+                "segundos": d["metadata"].get("call_duration_secs") or 0, "id": c["conversation_id"], "_t": inicio})
+        cursor = r.get("next_cursor")
+        if not r.get("has_more") or not cursor:
+            return sorted(salida, key=lambda x: x["_t"])
+
+
+def pesos(texto):
+    m = re.search(r"\d[\d,]*(?:\.\d+)?", texto)
+    return float(m[0].replace(",", "")) if m else 0.0
+
+
+def persona(c):
+    return [(c.get("cliente_empresa") or c.get("empresa") or "").casefold().strip(),
+            (c.get("contacto_nombre") or c.get("contacto") or "").casefold().strip()]
+
+
+def no_llamar():
+    return json.loads(NO_LLAMAR.read_text()) if NO_LLAMAR.exists() else []
+
+
+def celda(x):
+    """Lo que dijo el cliente no puede volverse una fórmula al abrir el archivo en Excel."""
+    return "'" + x if isinstance(x, str) and x.startswith(("=", "+", "-", "@", "\t", "\r")) else x
+
+
+def reporte():
+    ll = llamadas()
+    lista = no_llamar()
+    lista += [p for l in ll if l["resultado"] == "no_llamar" and (p := persona(l)) not in lista and any(p)]
+    NO_LLAMAR.write_text(json.dumps(lista, ensure_ascii=False, indent=2) + "\n")
+    if not ll:
+        print("Todavía no hay llamadas terminadas.")
+        return
+    out = AQUI / "reportes"
+    out.mkdir(exist_ok=True)
+    campos = [k for k in ll[0] if k != "_t"]
+    with open(out / "llamadas.csv", "w", newline="", encoding="utf-8-sig") as f:  # sig: Excel abre bien los acentos
+        w = csv.writer(f)
+        w.writerow(campos)
+        w.writerows([celda(l[k]) for k in campos] for l in ll)
+    ultima = {l["folio"] or l["id"]: l for l in ll}.values()  # una cotización cuenta una vez, con su última llamada
+    grupos = {}
+    for l in ultima:
+        grupos.setdefault(l["resultado"], []).append(l)
+    limpio = lambda t: re.sub(r"[|\r\n]+", " ", t) or "—"
+    total = sum(pesos(l["monto"]) for l in ultima)
+    t = ["# Cotizaciones reactivadas", "", f"{len(ll)} llamadas · {len(ultima)} cotizaciones · ${total:,.0f} cotizados · "
+         f"{sum(l['segundos'] for l in ll) / 60:.0f} minutos", "", "| Resultado | Cotizaciones | Monto cotizado |", "|---|---|---|"]
+    t += [f"| {QUE_SIGNIFICA[r]} | {len(g)} | ${sum(pesos(l['monto']) for l in g):,.0f} |"
+          for r, g in sorted(grupos.items(), key=lambda x: -len(x[1]))]
+    t += ["", "## Citas por atender", "", "| Vendedor | Cuándo | Cliente | Folio | Monto | Nota |", "|---|---|---|---|---|---|"]
+    t += [f"| {' | '.join(limpio(l[k]) for k in ('vendedor', 'seguimiento', 'empresa', 'folio', 'monto', 'motivo'))} |"
+          for l in sorted(grupos.get("interesado_agendado", []), key=lambda l: l["vendedor"])] or ["| Ninguna | — | — | — | — | — |"]
+    t += ["", "## Por qué se perdieron", ""]
+    t += [f"- **{limpio(l['empresa'])}** ({limpio(l['folio'])}, {limpio(l['monto'])}): {limpio(l['motivo'])}"
+          + (f" Buscaba {limpio(l['precio_objetivo'])}." if l["precio_objetivo"] else "")
+          for r in ("perdida_precio", "perdida_tiempo_entrega", "compro_con_otro") for l in grupos.get(r, [])] or ["Ninguna."]
+    (out / "reporte.md").write_text("\n".join(t) + "\n")
+    print(f"{len(ll)} llamadas · reportes/reporte.md y reportes/llamadas.csv · {len(lista)} en no_llamar.json")
+
+
+def por_llamar(cots, hechas, vetados):
+    """Quien pidió no ser llamado queda fuera con cualquier cotización, no sólo con la de esa llamada."""
+    return [c for c in cots if persona(c) not in vetados and c["folio"] not in hechas]
+
+
+def pendientes():
+    ll = llamadas()
+    vetados = no_llamar() + [persona(l) for l in ll if l["resultado"] == "no_llamar"]
+    for c in por_llamar(cotizaciones(), {l["folio"] for l in ll if l["resultado"]}, vetados):
+        print(f'{c["folio"]}  {c["cliente_empresa"]:<32} {c["contacto_nombre"]:<20} {c["monto_total"]}')
+
+
 if __name__ == "__main__":
     env()
     cmd, *args = sys.argv[1:] or ["check"]
-    sys.exit({"check": check, "voces": voces, "deploy": deploy, "eval": eval_}[cmd](*args) or 0)
+    sys.exit({"check": check, "voces": voces, "deploy": deploy, "eval": eval_, "reporte": reporte,
+              "pendientes": pendientes}[cmd](*args) or 0)

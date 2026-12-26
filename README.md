@@ -24,8 +24,16 @@ The agent doesn't know the quote until the contact confirms who they are: two wo
 python3 agente.py check      # self-check offline: prompt, variables, evals
 python3 agente.py deploy     # crea o actualiza el agente (ELEVENLABS_API_KEY en .env)
 python3 agente.py eval       # corre los escenarios en la plataforma de pruebas de ElevenLabs
+python3 agente.py reporte    # citas por vendedor, montos y por qué se perdió cada cotización
+python3 agente.py pendientes # a quién falta llamar
+python3 test_reporte.py      # prueba el reporte con una API falsa
 ```
 Python 3, sólo stdlib.
+
+## Lo que recibe el dueño
+`reporte` junta las llamadas en una hoja: cuántas cotizaciones siguen vivas y por cuánto, las citas de cada vendedor y el motivo
+de cada pérdida, con el precio que buscaba el cliente. Quien pide que no le llamen queda en `no_llamar.json` y `pendientes` lo
+excluye con cualquier cotización. Probado con datos simulados: el demo aún no llama a números reales.
 
 ## Evals (25-dic-2026)
 Comprador simulado en la plataforma de pruebas de ElevenLabs:
@@ -33,7 +41,7 @@ Comprador simulado en la plataforma de pruebas de ElevenLabs:
 | Escenario | Resultado |
 |---|---|
 | `interesado-agenda` | PASS |
-| `perdida-precio` | FAIL: anotó el precio objetivo que dio el cliente, pero no se lo preguntó |
+| `perdida-precio` | PASS |
 | `ya-compro-competencia` | PASS |
 | `pide-descuento` | PASS |
 | `no-volver-a-llamar` | PASS |
@@ -44,7 +52,7 @@ Comprador simulado en la plataforma de pruebas de ElevenLabs:
 
 ```
 $ python3 agente.py eval
-8/9 pasan
+9/9 pasan
 ```
 
 Hecho por Jerico Hernández · Jerico Labs.

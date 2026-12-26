@@ -2,3 +2,5 @@
 .agent_id
 .tests.json
 resultados/
+reportes/
+no_llamar.json
